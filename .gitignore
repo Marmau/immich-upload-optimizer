@@ -1,4 +1,3 @@
 .idea/
-go.sum
 go_build
 *.csv

@@ -1,3 +1,9 @@
+> [!NOTE]
+> Fork of [joojoooo/immich-upload-optimizer](https://github.com/joojoooo/immich-upload-optimizer) 1.0.2 with the motion photo support of [timaschew](https://github.com/timaschew/immich-upload-optimizer).
+> It adds one safeguard: when the video task fails or returns a video without frames, the original clip is uploaded.
+> For Pixel clips, the video task needs `-map 0:v:0 -map "0:a:0?"`, as in `config/pixel_avif.yaml`.
+> Build it with `docker build --build-arg VERSION=1.0.2-marc.1 -t immich-upload-optimizer:1.0.2-marc.1 .`
+
 # Immich Upload Optimizer [![goreleaser](https://github.com/joojoooo/immich-upload-optimizer/actions/workflows/release.yaml/badge.svg)](https://github.com/joojoooo/immich-upload-optimizer/actions/workflows/release.yaml)
 Immich Upload Optimizer (IOU) is a proxy designed to be placed in front of the [Immich](https://immich.app/) server. It intercepts file uploads and uses external CLI programs (by default: [AVIF](https://aomediacodec.github.io/av1-avif/), [JPEG-XL](https://jpegxl.info/), [FFmpeg](https://www.ffmpeg.org/)) to optimize, resize, or compress images and videos to save storage space
 
