@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -68,13 +69,25 @@ func NewTaskProcessor(file *os.File, fileName string, fileSize int64, logger *cu
 // runTask processes file with the task configured for its extension and reports which file should be uploaded:
 // the processed one, or the original when processing didn't make it any smaller. A file without a matching task
 // is passed through untouched.
+// With a check, a task that fails or whose result the check refuses also falls back to the original.
 // The returned TaskProcessor is nil when no task ran, otherwise the caller owns it and must Close it.
-func runTask(file *os.File, name string, size int64, logger *customLogger) (upload io.ReadSeeker, uploadName string, tp *TaskProcessor, converted bool, err error) {
+func runTask(file *os.File, name string, size int64, logger *customLogger, check func(path string) error) (upload io.ReadSeeker, uploadName string, tp *TaskProcessor, converted bool, err error) {
 	tp, err = NewTaskProcessor(file, name, size, logger)
 	if err != nil || tp == nil {
 		return file, name, nil, false, nil
 	}
-	if err = tp.Run(); err != nil {
+	err = tp.Run()
+	if check != nil {
+		if err == nil {
+			err = check(tp.ProcessedFile.Name())
+		}
+		if err != nil {
+			logger.Print(red("task result refused, keeping the original: %v", err))
+			_ = tp.CleanWorkDir()
+			return tp.OriginalFile, name, tp, false, nil
+		}
+	}
+	if err != nil {
 		return nil, "", tp, false, err
 	}
 	if tp.OriginalSize <= tp.ProcessedSize {
@@ -83,6 +96,21 @@ func runTask(file *os.File, name string, size int64, logger *customLogger) (uplo
 	}
 	_ = tp.CleanOriginalFile() // Save RAM before upload (tmpfs)
 	return tp.ProcessedFile, tp.ProcessedFilename, tp, true, nil
+}
+
+// checkVideo refuses a video without at least two frames. Pixel clips hold a second, almost empty video track
+// that ffmpeg selects by default because of its higher resolution, and the result is a tiny file without frames.
+func checkVideo(path string) error {
+	output, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets",
+		"-show_entries", "stream=nb_read_packets", "-of", "default=nw=1:nk=1", path).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ffprobe: %w: %s", err, output)
+	}
+	frames, err := strconv.Atoi(strings.TrimSpace(string(output)))
+	if err != nil || frames < 2 {
+		return fmt.Errorf("video without usable frames (ffprobe: %q)", strings.TrimSpace(string(output)))
+	}
+	return nil
 }
 
 func (tp *TaskProcessor) Close() error {

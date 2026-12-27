@@ -294,6 +294,7 @@ func newJob(r *http.Request, w http.ResponseWriter, logger *customLogger) error 
 	// the conversion would drop the video while the XMP keeps claiming it is there, which makes immich read
 	// garbage at the offset it computes from that XMP (metadata.service.ts, applyMotionPhotos).
 	motionVideoID := ""
+	motionVideoCreated := false
 	motionSplit := false
 	if motionPhotoSplit {
 		mp, mpErr := detectMotionPhoto(tmpFile, fileSize)
@@ -325,21 +326,22 @@ func newJob(r *http.Request, w http.ResponseWriter, logger *customLogger) error 
 			fileSize = stillSize
 			// immich names the video part of a motion photo after the image, keep that convention
 			videoName := strings.TrimSuffix(fileName, path.Ext(fileName)) + ".mp4"
-			motionVideoID, err = processMotionVideo(r, videoFile, videoName, mp.VideoLength, formValues, jobLogger)
+			motionVideoID, motionVideoCreated, err = processMotionVideo(r, videoFile, videoName, mp.VideoLength, formValues, jobLogger)
 			if err != nil {
 				http.Error(w, "failed to process motion photo, view IUO logs for more info", http.StatusConflict)
 				return fmt.Errorf("job %d: motion photo video: %w", jobID, err)
 			}
 		}
 	}
-	// Undo the video upload if the still image never makes it to immich, so no orphan is left in the timeline
+	// Undo the video upload if the still image never makes it to immich, so no orphan is left in the timeline.
+	// A duplicate video was there before and may belong to another photo, so it stays.
 	cleanupMotionVideo := func() {
-		if motionVideoID != "" {
+		if motionVideoCreated {
 			deleteAsset(r, motionVideoID, jobLogger)
 		}
 	}
 
-	uploadFile, uploadFilename, taskProcessor, converted, err := runTask(tmpFile, fileName, fileSize, jobLogger)
+	uploadFile, uploadFilename, taskProcessor, converted, err := runTask(tmpFile, fileName, fileSize, jobLogger, nil)
 	if taskProcessor != nil {
 		defer taskProcessor.Close()
 	}
@@ -391,27 +393,27 @@ func newJob(r *http.Request, w http.ResponseWriter, logger *customLogger) error 
 }
 
 // processMotionVideo runs the configured task on the video extracted from a motion photo and uploads it as its
-// own asset. The temp file is consumed either way.
-func processMotionVideo(r *http.Request, videoFile *os.File, name string, size int64, formValues map[string][]string, logger *customLogger) (string, error) {
-	uploadFile, uploadName, taskProcessor, converted, err := runTask(videoFile, name, size, logger)
+// own asset. created is false when immich already had that video. The temp file is consumed either way.
+func processMotionVideo(r *http.Request, videoFile *os.File, name string, size int64, formValues map[string][]string, logger *customLogger) (assetID string, created bool, err error) {
+	uploadFile, uploadName, taskProcessor, converted, err := runTask(videoFile, name, size, logger, checkVideo)
 	if taskProcessor != nil {
 		defer taskProcessor.Close()
 	} else {
 		defer func() { videoFile.Close(); _ = os.Remove(videoFile.Name()) }()
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to process video: %w", err)
+		return "", false, fmt.Errorf("failed to process video: %w", err)
 	}
-	assetID, err := uploadMotionVideo(r, uploadFile, uploadName, formValues)
+	assetID, created, err = uploadMotionVideo(r, uploadFile, uploadName, formValues)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if converted {
 		logger.Print(greenBold("uploaded motion video:") + " \"" + white(uploadName) + "\" " + greenBold("(%s) <- (%s)", humanReadableSize(taskProcessor.ProcessedSize), humanReadableSize(taskProcessor.OriginalSize)))
 	} else {
 		logger.Print(greenBold("uploaded motion video:") + " \"" + white(uploadName) + "\" " + greenBold("(%s)", humanReadableSize(size)))
 	}
-	return assetID, nil
+	return assetID, created, nil
 }
 
 // postAsset uploads a file to the upstream /api/assets endpoint, reusing the form fields the client sent.
@@ -517,7 +519,7 @@ func uploadUpstream(w http.ResponseWriter, r *http.Request, file io.ReadSeeker, 
 // uploadMotionVideo uploads the video extracted from a motion photo as its own asset and returns its id, so the
 // still image can be uploaded with a livePhotoVideoId pointing at it. The asset is created hidden right away,
 // which is where immich would move it anyway once the two are linked (utils/asset.util.ts, onBeforeLink).
-func uploadMotionVideo(r *http.Request, file io.ReadSeeker, name string, formValues map[string][]string) (string, error) {
+func uploadMotionVideo(r *http.Request, file io.ReadSeeker, name string, formValues map[string][]string) (assetID string, created bool, err error) {
 	fields := make(map[string][]string, len(formValues))
 	for key, values := range formValues {
 		// The mobile app deliberately keeps metadata on the still image only, and any livePhotoVideoId the
@@ -529,25 +531,25 @@ func uploadMotionVideo(r *http.Request, file io.ReadSeeker, name string, formVal
 	}
 	resp, err := postAsset(r, file, name, fields, map[string]string{"visibility": "hidden"})
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", fmt.Errorf("unable to read response: %w", err)
+		return "", false, fmt.Errorf("unable to read response: %w", err)
 	}
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("immich answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", false, fmt.Errorf("immich answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var media assetMediaResponse
 	if err = json.Unmarshal(body, &media); err != nil {
-		return "", fmt.Errorf("unable to parse response: %w", err)
+		return "", false, fmt.Errorf("unable to parse response: %w", err)
 	}
 	if media.ID == "" {
 		// A "duplicate" status still carries the id of the existing asset, which links just as well.
-		return "", fmt.Errorf("no asset id in response: %s", strings.TrimSpace(string(body)))
+		return "", false, fmt.Errorf("no asset id in response: %s", strings.TrimSpace(string(body)))
 	}
-	return media.ID, nil
+	return media.ID, media.Status != "duplicate", nil
 }
 
 // deleteAsset removes an asset that was uploaded but couldn't be linked, so no orphaned video is left behind.
