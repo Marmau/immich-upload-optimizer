@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -98,6 +99,9 @@ func runTask(file *os.File, name string, size int64, logger *customLogger, check
 	return tp.ProcessedFile, tp.ProcessedFilename, tp, true, nil
 }
 
+// errNoFrames means that ffprobe read the file but found nothing to play in it.
+var errNoFrames = errors.New("video without usable frames")
+
 // checkVideo refuses a video without at least two frames. Pixel clips hold a second, almost empty video track
 // that ffmpeg selects by default because of its higher resolution, and the result is a tiny file without frames.
 func checkVideo(path string) error {
@@ -106,9 +110,16 @@ func checkVideo(path string) error {
 	if err != nil {
 		return fmt.Errorf("ffprobe: %w: %s", err, output)
 	}
-	frames, err := strconv.Atoi(strings.TrimSpace(string(output)))
-	if err != nil || frames < 2 {
-		return fmt.Errorf("video without usable frames (ffprobe: %q)", strings.TrimSpace(string(output)))
+	count := strings.TrimSpace(string(output))
+	if count == "" {
+		return errNoFrames // No video track at all
+	}
+	frames, err := strconv.Atoi(count)
+	if err != nil {
+		return fmt.Errorf("unexpected ffprobe output: %q", count)
+	}
+	if frames < 2 {
+		return errNoFrames
 	}
 	return nil
 }

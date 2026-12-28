@@ -120,6 +120,7 @@ IUO splits them before any task runs:
 - the still image keeps its `.jpg` extension and goes through your image task, the video gets `.mp4` and goes through your video task, so quality is configured the same way as for any other file
 - both are uploaded as two assets linked through `livePhotoVideoId`, the same way the mobile app uploads an iOS live photo, and the video asset is hidden from the timeline
 - the still image keeps the HDR gain map, and its motion photo flag is cleared so the server doesn't look for a video that is no longer in the file
+- a clip without any frame, which Pixel phones append to some photos, is dropped and the photo is uploaded as a plain image
 
 Since a motion photo produces a video job for every photo taken, watch `-max_video_jobs` and consider a `min_filesize` on your video task to skip the short clips.
 

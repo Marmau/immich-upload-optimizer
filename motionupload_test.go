@@ -94,3 +94,37 @@ func TestRejectedStillRemovesOnlyNewVideo(t *testing.T) {
 		})
 	}
 }
+
+func TestEmptyMotionVideoIsDropped(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ffprobe string
+		uploads int
+	}{
+		"no video track": {"exit 0", 1},
+		"single frame":   {"echo 1", 1},
+		"playable":       {"echo 90", 2},
+		"unreadable":     {"exit 1", 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prepareJobEnv(t)
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "ffprobe"), []byte("#!/bin/sh\n"+tc.ffprobe+"\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			var uploads []receivedUpload
+			stubUpstream(t, &uploads)
+			path, stillSize, _ := syntheticMotionPhoto(t)
+			if err := newJob(uploadRequest(t, path), httptest.NewRecorder(), newCustomLogger(baseLogger, "")); err != nil {
+				t.Fatal(err)
+			}
+			if len(uploads) != tc.uploads {
+				t.Fatalf("got %d uploads, want %d", len(uploads), tc.uploads)
+			}
+			still := uploads[len(uploads)-1]
+			if still.size != stillSize || (still.fields["livePhotoVideoId"] != "") != (tc.uploads == 2) {
+				t.Errorf("still = %d bytes, fields %v", still.size, still.fields)
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -394,7 +395,15 @@ func newJob(r *http.Request, w http.ResponseWriter, logger *customLogger) error 
 
 // processMotionVideo runs the configured task on the video extracted from a motion photo and uploads it as its
 // own asset. created is false when immich already had that video. The temp file is consumed either way.
+// Pixel phones append a clip without any frame to some photos, those of a burst for example. Immich would show
+// an error on it, so it is not uploaded and assetID is empty: the photo becomes a plain image.
 func processMotionVideo(r *http.Request, videoFile *os.File, name string, size int64, formValues map[string][]string, logger *customLogger) (assetID string, created bool, err error) {
+	if errors.Is(checkVideo(videoFile.Name()), errNoFrames) {
+		logger.Print(yellow("motion photo with an empty video, uploading the image only"))
+		videoFile.Close()
+		_ = os.Remove(videoFile.Name())
+		return "", false, nil
+	}
 	uploadFile, uploadName, taskProcessor, converted, err := runTask(videoFile, name, size, logger, checkVideo)
 	if taskProcessor != nil {
 		defer taskProcessor.Close()
